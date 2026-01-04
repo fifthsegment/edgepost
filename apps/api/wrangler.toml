@@ -1,0 +1,13 @@
+name = "edgepost-api"
+main = "src/index.ts"
+compatibility_date = "2024-12-18"
+compatibility_flags = ["nodejs_compat"]
+
+[vars]
+ENVIRONMENT = "production"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "edgepost-db"
+database_id = "edgepost-db"
+migrations_dir = "migrations"

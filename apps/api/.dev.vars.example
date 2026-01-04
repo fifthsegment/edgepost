@@ -1,0 +1,4 @@
+RESEND_API_KEY=re_xxxxxxxxxxxx
+SITE_URL=https://your-newsletter.pages.dev
+FROM_EMAIL=newsletter@yourdomain.com
+FROM_NAME=Your Newsletter

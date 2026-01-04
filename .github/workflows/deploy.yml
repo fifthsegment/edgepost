@@ -1,0 +1,102 @@
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+  CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
+jobs:
+  deploy:
+    name: Build & Deploy
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check required secrets
+        run: |
+          missing=""
+          if [ -z "${{ secrets.CLOUDFLARE_API_TOKEN }}" ]; then missing="$missing CLOUDFLARE_API_TOKEN"; fi
+          if [ -z "${{ secrets.CLOUDFLARE_ACCOUNT_ID }}" ]; then missing="$missing CLOUDFLARE_ACCOUNT_ID"; fi
+          if [ -z "${{ secrets.RESEND_API_KEY }}" ]; then missing="$missing RESEND_API_KEY"; fi
+          if [ -z "${{ secrets.FROM_EMAIL }}" ]; then missing="$missing FROM_EMAIL"; fi
+          if [ -z "${{ secrets.SITE_URL }}" ]; then missing="$missing SITE_URL"; fi
+          if [ -n "$missing" ]; then
+            echo "::error::Missing required secrets:$missing"
+            echo "Add these in Settings → Secrets and variables → Actions"
+            exit 1
+          fi
+
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'pnpm'
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build packages
+        run: pnpm turbo run build
+
+      - name: Run tests
+        run: pnpm turbo run test
+
+      - name: Create D1 Database (if not exists)
+        working-directory: apps/api
+        run: |
+          DB_EXISTS=$(npx wrangler d1 list --json | jq -r '.[] | select(.name == "cloudmail-db") | .name')
+          if [ -z "$DB_EXISTS" ]; then
+            echo "Creating D1 database..."
+            npx wrangler d1 create cloudmail-db
+          else
+            echo "D1 database already exists"
+          fi
+
+      - name: Get D1 Database ID and update config
+        working-directory: apps/api
+        run: |
+          DB_ID=$(npx wrangler d1 list --json | jq -r '.[] | select(.name == "cloudmail-db") | .uuid')
+          echo "Database ID: $DB_ID"
+          sed -i "s/database_id = \".*\"/database_id = \"$DB_ID\"/" wrangler.toml
+
+      - name: Run D1 Migrations
+        working-directory: apps/api
+        run: npx wrangler d1 migrations apply DB --remote
+
+      - name: Deploy API Worker
+        working-directory: apps/api
+        run: npx wrangler deploy
+
+      - name: Set Worker Secrets
+        working-directory: apps/api
+        run: |
+          echo "${{ secrets.RESEND_API_KEY }}" | npx wrangler secret put RESEND_API_KEY
+          echo "${{ secrets.SITE_URL }}" | npx wrangler secret put SITE_URL
+          echo "${{ secrets.FROM_EMAIL }}" | npx wrangler secret put FROM_EMAIL
+
+      - name: Create Pages Project (if not exists)
+        run: |
+          PAGES_EXISTS=$(npx wrangler pages project list --json | jq -r '.[] | select(.name == "cloudmail-web") | .name')
+          if [ -z "$PAGES_EXISTS" ]; then
+            echo "Creating Pages project..."
+            npx wrangler pages project create cloudmail-web --production-branch main
+          else
+            echo "Pages project already exists"
+          fi
+
+      - name: Deploy Frontend to Pages
+        run: npx wrangler pages deploy apps/web/dist --project-name=cloudmail-web
